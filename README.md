@@ -20,7 +20,7 @@ The player is written entirely by AI, hence the name.
 - Real-time tempo change with BASS_FX (`BASS_ATTRIB_TEMPO`), without changing the pitch.
 - Reverse playback (`BASS_FX_ReverseCreate`) and tape-recorder-style fast cue/review: hold `F11`/`F12` to scrub backward/forward at speed.
 - Independent pitch shift in semitones (`BASS_ATTRIB_TEMPO_PITCH`) and playback sample-rate / frequency control in 100 Hz steps (`BASS_ATTRIB_TEMPO_FREQ`).
-- Command box (`C`): type `30` to jump to 30 minutes, `+5` / `-3` to seek relative, `t75` to set tempo, `p6` for pitch, `q44100` for frequency, `v150` for volume.
+- Command box (`C`) with the same syntax as MaPlEr; see [Commands](#commands) below.
 - 10-band graphic equalizer with BASS_FX (`BASS_FX_BFX_PEAKEQ`) at centres 80, 160, 320, 450, 900 Hz, 1.8, 3.6, 7, 10, 14 kHz. The band gains are also applied to the recording.
 - Optional BPM detection with BASS_FX (`BASS_FX_BPM_DecodeGet`), hidden by default: press `Ctrl+B` to show the row and analyse the track in a background thread. While the row is shown each new track is analysed as it starts, and the reading follows the speed and frequency settings.
 - Recording of what is currently playing to a `.wav` file with BASSenc (`BASS_Encode_Start` / `BASS_Encode_Stop`).
@@ -51,7 +51,7 @@ The player is written entirely by AI, hence the name.
 | `Q` / `Shift+Q` | Frequency down / up (100 Hz) |
 | `Ctrl+Q` | Reset frequency to the file's native rate |
 | `Backspace` | Reset tempo, pitch and frequency at once |
-| `C` | Command box (`30` = go to 30 min, `+5`/`-3` = seek relative, `t75`, `p6`, `q44100`, `v150`) |
+| `C` | Command box (e.g. `2:30`, `+5`, `t10`, `p=-3`, `q44100`, `v50`, `i58`, `n26`; see [Commands](#commands)) |
 | `V` / `Shift+V` | Volume down / up |
 | `Ctrl+V` | Reset volume (100 %) |
 | `1`…`9`, `0` | Cut EQ band 1 dB (`1` = 80 Hz … `0` = 14 kHz); top row or numpad |
@@ -66,6 +66,30 @@ The player is written entirely by AI, hence the name.
 | `Alt+F4` | Quit |
 
 > **Equalizer:** the two `EQ …` rows show all 10 bands as `freq:gain` cells, bands 1-5 (80-900 Hz) on the first row, 6-10 (1.8-14 kHz) on the second. Each band has its own number key (`1` = 80 Hz … `0` = 14 kHz): press it to cut that band, or `Shift`+the number to boost it, just like the volume keys. `Ctrl`+the number resets that single band, and `Ctrl+I` flattens everything. The setting persists when you open another file. The two EQ rows are only shown while at least one band is non-zero, and the `Tempo` row only while the tempo isn't 0 %.
+
+## Commands
+
+`C` opens the command box. It uses the same syntax as MaPlEr. You can give several
+commands at once by separating them with spaces, e.g. `v40 p+2 i58 i9-3 i0=-3`.
+
+| Command | Meaning |
+|---------|---------|
+| `30` | Go to 30 minutes (decimals allowed: `1.5` = 1:30) |
+| `2:30`, `1:02:03` | Go to m:ss or h:mm:ss |
+| `+5`, `-0:30` | Seek 5 minutes forward, 30 seconds back |
+| `t10` | Set tempo to +10 % |
+| `p2` | Set pitch to +2 semitones |
+| `q44100` | Set frequency to 44100 Hz |
+| `v50` | Set volume to 50 % (up to 300 %) |
+| `i58` | Set EQ band 5 to +8 dB (`i1` … `i9`, `i0` = band 10) |
+| `n26` | Play track 26 in the playlist |
+
+After the letter, `+` or `-` changes the current value instead of setting it:
+`t+5` speeds up by 5 %, `p-3` lowers the pitch by 3 semitones, `q+5000` raises the
+frequency by 5000 Hz, `v-10` lowers the volume by 10 %, `i9-3` cuts band 9 by 3 dB,
+and `n+15` / `n-1` moves 15 tracks on / 1 back. To *set* a negative value, use `=`:
+`p=-3`, `t=-20`, `i0=-3`. If a command isn't understood the player beeps, and the
+others are still carried out.
 
 > The list (`SysListView32`) is subclassed and gets focus automatically. Keys it doesn't use itself (e.g. arrow up/down) are passed on, so you can freely navigate the list.
 

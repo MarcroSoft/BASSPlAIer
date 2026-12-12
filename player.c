@@ -20,7 +20,8 @@
  *   P / Shift+P Pitch down / up (1 semitone);   Ctrl+P reset
  *   Q / Shift+Q Frequency down / up (100 Hz);   Ctrl+Q reset to native
  *   Backspace   Reset tempo, pitch and frequency
- *   C           Command box (e.g. 30, +5, t75, p6, q44100, v150)
+ *   C           Command box, MaPlEr syntax (e.g. 2:30, +5, t10, p=-3, q44100,
+ *               v50, i58, n26; several at once: "v40 p+2 i58")
  *   Ctrl+B      Show the BPM and detect it from the current position
  *   Ctrl+Shift+B  Hide the BPM row again
  *   R           Start recording what is playing (-> Music\BASS PlAIer)
@@ -39,6 +40,7 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1012,7 +1014,7 @@ static void updateList(void)
 }
 
 /* ---- small modal input dialog (returns the entered text) ---- */
-static char g_inText[64];
+static char g_inText[256];
 static BOOL g_inDone, g_inOk;
 
 static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -1086,44 +1088,129 @@ static BOOL inputBox(HWND parent, const char *prompt, char *out, int outlen)
     return g_inOk;
 }
 
-/* jump to a specific time in minutes (decimals allowed: 3.5 = 3:30) */
-static void seekMinutes(double minutes)
+/* jump to a specific time in seconds */
+static void seekTo(double secs)
 {
     if (!g_stream) return;
-    double secs = minutes * 60.0;
     if (secs < 0) secs = 0;
     BASS_ChannelSetPosition(g_stream,
         BASS_ChannelSeconds2Bytes(g_stream, secs), BASS_POS_BYTE);
 }
 
-/* command box: a bare number jumps to that minute, a signed number seeks
- * relative, and t/p/q set tempo/pitch/freq.
- *   30        -> go to 30 minutes      +5  -> 5 minutes forward
- *   t75       -> tempo 75 %            -3  -> 3 minutes back
- *   p6        -> pitch +6 semitones    q44100 -> frequency 44100 Hz
- *   v150      -> volume 150 %                                                */
+/* ---- command box, with the same syntax as MaPlEr ----
+ * Several commands can be given at once, separated by spaces:
+ *   30      go to 30 minutes        2:30 / 1:02:03   go to m:ss / h:mm:ss
+ *   +5      5 minutes forward       -0:30            30 seconds back
+ *   t10     tempo +10 %             t+5 / t-5        tempo 5 % up / down
+ *   p2      pitch +2 semitones      p=-3             pitch to -3
+ *   q44100  frequency 44100 Hz      q+5000           frequency 5000 Hz up
+ *   v50     volume 50 %             v-10             volume 10 % down
+ *   i58     EQ band 5 to +8 dB      i9-3 / i0=-3     band 9 3 dB down /
+ *                                                    band 10 (0) to -3 dB
+ *   n26     play track 26           n+15 / n-1       15 tracks on / 1 back
+ * After the letter, '+' or '-' changes the current value, while '=' or a
+ * plain number sets it, so a negative value is set with '='.
+ * Example: "v40 p+2 i58 i9-3 i0=-3". */
+
+/* The value after a command letter: "=x" or "x" sets (rel = FALSE), "+x" or
+ * "-x" changes by x (rel = TRUE, *val carries the sign). FALSE unless s is
+ * exactly one number. */
+static BOOL parseCmdValue(const char *s, BOOL *rel, double *val)
+{
+    char *end;
+    *rel = (*s == '+' || *s == '-');
+    if (*s == '=') s++;
+    const char *d = (*s == '+' || *s == '-') ? s + 1 : s;
+    if (!isdigit((unsigned char)*d) && *d != '.') return FALSE;
+    *val = strtod(s, &end);
+    return end != s && *end == 0;
+}
+
+/* A time: "m" (decimals allowed: 1.5 = 1:30), "m:ss" or "h:mm:ss".
+ * FALSE unless s is exactly such a time. */
+static BOOL parseCmdTime(const char *s, double *secs)
+{
+    double t = 0.0;
+    int parts = 0;
+    for (;;) {
+        char *end;
+        if (!isdigit((unsigned char)*s) && *s != '.') return FALSE;
+        double v = strtod(s, &end);
+        if (end == s) return FALSE;
+        t = t * 60.0 + v;
+        parts++;
+        if (*end == 0) break;
+        if (*end != ':' || parts == 3) return FALSE;
+        s = end + 1;
+    }
+    *secs = (parts == 1) ? t * 60.0 : t;   /* a bare number means minutes */
+    return TRUE;
+}
+
+/* run one command; FALSE if it could not be understood */
+static BOOL runOneCommand(HWND hwnd, const char *s)
+{
+    BOOL rel;
+    double v;
+    switch (tolower((unsigned char)*s)) {
+    case 't':
+        if (!parseCmdValue(s + 1, &rel, &v)) return FALSE;
+        setTempo((float)(rel ? g_tempo + v : v));
+        return TRUE;
+    case 'p':
+        if (!parseCmdValue(s + 1, &rel, &v)) return FALSE;
+        setPitch((float)(rel ? g_pitch + v : v));
+        return TRUE;
+    case 'q':
+        if (!parseCmdValue(s + 1, &rel, &v)) return FALSE;
+        setFreq((float)(rel ? g_freq + v : v));
+        return TRUE;
+    case 'v': {                                 /* percent */
+        if (!parseCmdValue(s + 1, &rel, &v)) return FALSE;
+        float cur = 1.0f;
+        if (g_stream) BASS_ChannelGetAttribute(g_stream, BASS_ATTRIB_VOL, &cur);
+        setVol((float)(rel ? cur + v / 100.0 : v / 100.0));
+        return TRUE;
+    }
+    case 'i': {                                 /* i<band><value>, band 0 = 10 */
+        if (!isdigit((unsigned char)s[1])) return FALSE;
+        int band = (s[1] == '0') ? EQ_BANDS - 1 : s[1] - '1';
+        if (!parseCmdValue(s + 2, &rel, &v)) return FALSE;
+        changeEqBand(band, (float)(rel ? v : v - g_eqGain[band]));
+        return TRUE;
+    }
+    case 'n': {                                 /* track number, from 1 */
+        if (!parseCmdValue(s + 1, &rel, &v)) return FALSE;
+        if (g_plCount == 0) return FALSE;
+        int idx = rel ? g_plCur + (int)v : (int)v - 1;
+        if (idx < 0) idx = 0;
+        if (idx >= g_plCount) idx = g_plCount - 1;
+        plPlay(hwnd, idx);
+        ListView_SetItemState(g_hPlist, -1, 0, LVIS_SELECTED);
+        ListView_SetItemState(g_hPlist, idx,
+            LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        return TRUE;
+    }
+    case '+': case '-':                         /* relative time */
+        if (!parseCmdTime(s + 1, &v)) return FALSE;
+        seekBy(*s == '-' ? -v : v);
+        return TRUE;
+    default:                                    /* absolute time */
+        if (!parseCmdTime(s, &v)) return FALSE;
+        seekTo(v);
+        return TRUE;
+    }
+}
+
 static void runCommand(HWND hwnd)
 {
-    if (!g_stream) return;
-    char buf[64];
+    char buf[sizeof(g_inText)];
     if (!inputBox(hwnd, "Enter command:", buf, sizeof(buf)))
         return;
-    const char *s = buf;
-    while (*s == ' ') s++;
-    switch (*s) {
-    case 't': case 'T': setTempo((float)atof(s + 1)); break;
-    case 'p': case 'P': setPitch((float)atof(s + 1)); break;
-    case 'q': case 'Q': setFreq((float)atof(s + 1));  break;
-    case 'v': case 'V': setVol((float)atof(s + 1) / 100.0f); break;  /* percent */
-    case '+': case '-':
-        seekBy(atof(s) * 60.0);   /* signed -> relative minutes */
-        break;
-    case '0': case '1': case '2': case '3': case '4':
-    case '5': case '6': case '7': case '8': case '9':
-    case '.':
-        seekMinutes(atof(s));     /* bare number -> absolute minute */
-        break;
-    }
+    BOOL bad = FALSE;
+    for (char *tok = strtok(buf, " \t"); tok; tok = strtok(NULL, " \t"))
+        if (!runOneCommand(hwnd, tok)) bad = TRUE;
+    if (bad) MessageBeep(MB_ICONEXCLAMATION);   /* something was not understood */
 }
 
 /* Returns TRUE if the key was used (and should be swallowed),
